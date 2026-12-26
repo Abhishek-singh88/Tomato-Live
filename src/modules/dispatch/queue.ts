@@ -49,7 +49,7 @@ export async function enqueueDispatchOrder(
     { type: "dispatch_order", orderId, attempt },
     {
       delay: options?.delayMs ?? 0,
-      jobId: `dispatch:${orderId}:${attempt}:${Date.now()}`,
+      jobId: `dispatch-${orderId}-${attempt}-${Date.now()}`,
     }
   );
 }
@@ -65,7 +65,7 @@ export async function enqueueOfferTimeout(
     { type: "expire_offer", offerId, orderId },
     {
       delay: delaySeconds * 1000,
-      jobId: `expire:${offerId}`,
+      jobId: `expire-${offerId}`,
     }
   );
 }

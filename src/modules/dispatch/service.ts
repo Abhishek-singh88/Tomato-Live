@@ -109,7 +109,7 @@ export async function createNextDispatchOffer(
       Number(order.rest_lat),
       Number(order.rest_lng),
       radius,
-      50
+      150
     );
     const untriedIds = nearby
       .map((n) => n.riderId)
@@ -117,11 +117,22 @@ export async function createNextDispatchOffer(
 
     if (untriedIds.length === 0) continue;
 
-    // Filter to riders with available capacity in Postgres
-    const capRes = await query<{ id: string }>(
-      `SELECT id FROM riders
-       WHERE id = ANY($1::uuid[])
-         AND active_orders_count < capacity`,
+    // Prefer riders with free capacity INCLUDING already-pending unexpired offers
+    // so concurrent READY orders spread across the fleet instead of piling onto
+    // the exact same closest riders.
+    const capRes = await query<{ id: string; effective_load: number }>(
+      `SELECT r.id,
+              (r.active_orders_count + COALESCE(p.pending_count, 0))::int AS effective_load
+       FROM riders r
+       LEFT JOIN (
+         SELECT rider_id, COUNT(*)::int AS pending_count
+         FROM dispatch_offers
+         WHERE status = 'PENDING' AND expires_at > NOW()
+         GROUP BY rider_id
+       ) p ON p.rider_id = r.id
+       WHERE r.id = ANY($1::uuid[])
+         AND r.active_orders_count < r.capacity
+         AND (r.active_orders_count + COALESCE(p.pending_count, 0)) < r.capacity`,
       [untriedIds]
     );
     const availableSet = new Set(capRes.rows.map((r) => r.id));
@@ -139,7 +150,7 @@ export async function createNextDispatchOffer(
     return { status: "retry", reason: "no_available_rider" };
   }
 
-  // Atomically verify order still unassigned & create offer
+  // Atomically verify order still unassigned, rider still has effective capacity, & create offer
   const offer = await withTransaction(async (client) => {
     const lockedOrder = await client.query<{
       status: string;
@@ -152,7 +163,33 @@ export async function createNextDispatchOffer(
       lockedOrder.rows[0].status !== "READY" ||
       lockedOrder.rows[0].assigned_rider_id !== null
     ) {
-      return null;
+      return { kind: "skipped" as const };
+    }
+
+    const lockedRider = await client.query<{
+      capacity: number;
+      active_orders_count: number;
+    }>(
+      `SELECT capacity, active_orders_count
+       FROM riders
+       WHERE id = $1
+       FOR UPDATE`,
+      [chosen!.riderId]
+    );
+    if (lockedRider.rowCount === 0) {
+      return { kind: "retry" as const };
+    }
+
+    const pendingRes = await client.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt
+       FROM dispatch_offers
+       WHERE rider_id = $1 AND status = 'PENDING' AND expires_at > NOW()`,
+      [chosen!.riderId]
+    );
+    const effectiveLoad =
+      lockedRider.rows[0].active_orders_count + (pendingRes.rows[0]?.cnt ?? 0);
+    if (effectiveLoad >= lockedRider.rows[0].capacity) {
+      return { kind: "retry" as const };
     }
 
     const insertRes = await client.query<{ id: string; expires_at: Date }>(
@@ -163,20 +200,28 @@ export async function createNextDispatchOffer(
       [orderId, chosen!.riderId, chosen!.distanceMeters, env.OFFER_TIMEOUT_SECONDS]
     );
 
-    if (insertRes.rowCount === 0) return null;
+    if (insertRes.rowCount === 0) return { kind: "skipped" as const };
 
     return {
-      offerId: insertRes.rows[0].id,
-      orderId,
-      riderId: chosen!.riderId,
-      distanceMeters: chosen!.distanceMeters,
-      expiresAt: insertRes.rows[0].expires_at.toISOString(),
+      kind: "offered" as const,
+      offer: {
+        offerId: insertRes.rows[0].id,
+        orderId,
+        riderId: chosen!.riderId,
+        distanceMeters: chosen!.distanceMeters,
+        expiresAt: insertRes.rows[0].expires_at.toISOString(),
+      },
     };
   });
 
-  if (!offer) {
+  if (offer.kind === "retry") {
+    return { status: "retry", reason: "rider_reserved_concurrently" };
+  }
+  if (offer.kind === "skipped") {
     return { status: "skipped", reason: "order_state_changed" };
   }
+
+  const createdOffer = offer.offer;
 
   await redis
     .publish(
@@ -184,15 +229,15 @@ export async function createNextDispatchOffer(
       JSON.stringify({
         type: "offer_sent",
         order_id: orderId,
-        offer_id: offer.offerId,
-        rider_id: offer.riderId,
-        expires_at: offer.expiresAt,
+        offer_id: createdOffer.offerId,
+        rider_id: createdOffer.riderId,
+        expires_at: createdOffer.expiresAt,
         timestamp: new Date().toISOString(),
       })
     )
     .catch(() => {});
 
-  return { status: "offered", offer };
+  return { status: "offered", offer: createdOffer };
 }
 
 /**

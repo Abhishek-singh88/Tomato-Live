@@ -7,6 +7,7 @@ import {
   verifyToken,
 } from "../src/lib/auth.js";
 import { buildApp } from "../src/app.js";
+import { env } from "../src/config/env.js";
 
 describe("Phase 1: Auth & RBAC", () => {
   it("hashes and verifies passwords with scrypt", async () => {
@@ -91,6 +92,8 @@ describe("Phase 1: Auth & RBAC", () => {
   });
 
   it("returns 404 on /api/eval/actors when ENABLE_EVAL_ACTORS is false", async () => {
+    const previous = env.ENABLE_EVAL_ACTORS;
+    env.ENABLE_EVAL_ACTORS = false;
     const app = await buildApp();
     try {
       const res = await app.inject({
@@ -107,6 +110,7 @@ describe("Phase 1: Auth & RBAC", () => {
       assert.equal(res.statusCode, 404);
       assert.equal(res.json().error.code, "NOT_FOUND");
     } finally {
+      env.ENABLE_EVAL_ACTORS = previous;
       await app.close();
     }
   });

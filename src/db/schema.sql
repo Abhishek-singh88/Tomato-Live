@@ -33,9 +33,18 @@ CREATE TABLE IF NOT EXISTS riders (
   last_lat DOUBLE PRECISION,
   last_lng DOUBLE PRECISION,
   last_seen_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CONSTRAINT riders_capacity_check CHECK (active_orders_count <= capacity)
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'riders_capacity_check'
+  ) THEN
+    ALTER TABLE riders
+      ADD CONSTRAINT riders_capacity_check CHECK (active_orders_count <= capacity);
+  END IF;
+END $$;
 
 -- Orders
 CREATE TABLE IF NOT EXISTS orders (
