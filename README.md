@@ -2,6 +2,37 @@
 
 Order dispatch and live tracking backend built with **Node.js + TypeScript + Fastify + PostgreSQL + Redis + BullMQ**.
 
+## Live Deployment & Verification
+
+- **Live API**: `https://tomato-live-6svx.onrender.com`
+- **Health Check**: `https://tomato-live-6svx.onrender.com/health`
+- **OpenAPI / Swagger UI**: `https://tomato-live-6svx.onrender.com/docs`
+
+### Feature Status
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| M1 Auth & Roles (`customer`, `restaurant`, `rider`, `admin`) | Complete | JWT + RBAC + Zod validation + unified error shape |
+| M2 Order State Machine & Idempotency | Complete | Strict transitions, cancellation rules, `Idempotency-Key` |
+| M3 Rider Locations | Complete | Redis GEO + 60s heartbeat TTL + offline sweeper |
+| M4 Async Dispatch Queue | Complete | BullMQ worker, 30s timeout/retry, row-locked atomic accept, pending-offer load balancing |
+| M5 Live Tracking & ETA | Complete | SSE `/api/orders/:id/track`, multiplexed Pub/Sub, Haversine ETA |
+| M6 Payment Webhook | Complete | Raw-body HMAC-SHA256, replay window, `payment_events` idempotency |
+| M7 AI Support | Complete | Read-only tool calls, grounded answers, ops `delay_reason` |
+| G1 Integration Race Tests | Complete | `RUN_INTEGRATION_TESTS=true NODE_ENV=test npm test` (32/32 pass) |
+| G2 Load Simulator | Complete | 100 riders, 200 orders → **198/200 assigned**, **0 double assignments**, **0 capacity violations**, **85 ms p50 / 122 ms p95** |
+
+### Test Logins / Eval Hook
+
+Use `POST /api/eval/actors` (enabled on deployment with `ENABLE_EVAL_ACTORS=true`) to mint fresh test riders, restaurants, and customers with valid JWTs, or register directly via `POST /api/auth/register`.
+
+### AI Usage Log
+
+Built with Antigravity (Gemini) for planning, TypeScript/Fastify scaffolding, SQL schema design, unit/integration tests, simulator script, and documentation. Key bugs caught and fixed during live verification:
+- Made `riders_capacity_check` constraint creation idempotent across server restarts (`src/db/schema.sql`).
+- Replaced forbidden colons (`:`) with hyphens (`-`) in BullMQ v5 custom `jobId`s (`src/modules/dispatch/queue.ts`).
+- Added pending-offer-aware load balancing with rider row locking to avoid concurrent offer pile-ups (`src/modules/dispatch/service.ts`).
+
 ## Architecture
 
 ```mermaid

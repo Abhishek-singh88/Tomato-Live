@@ -99,6 +99,36 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   app.get(
+    "/",
+    {
+      schema: {
+        tags: ["system"],
+        summary: "API landing endpoint",
+      },
+    },
+    async () => {
+      return {
+        service: "Tomato Live API",
+        version: "1.0.0",
+        status: "ok",
+        docs: "/docs",
+        openapi_json: "/docs/json",
+        health: "/health",
+        endpoints: {
+          auth: "/api/auth/register, /api/auth/login, /api/auth/me",
+          eval: "/api/eval/actors",
+          orders: "/api/orders, /api/orders/:id, /api/orders/:id/status",
+          payments: "/api/payments/webhook",
+          locations: "/api/riders/:id/location",
+          dispatch: "/api/riders/:id/offers, /api/riders/:id/offers/:offerId/accept",
+          tracking: "/api/orders/:id/track (SSE)",
+          support: "/api/support/ask",
+        },
+      };
+    }
+  );
+
+  app.get(
     "/health",
     {
       schema: {
