@@ -1,0 +1,119 @@
+import Fastify, { FastifyInstance } from "fastify";
+import cors from "@fastify/cors";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
+import {
+  jsonSchemaTransform,
+  serializerCompiler,
+  validatorCompiler,
+} from "fastify-type-provider-zod";
+import { env } from "./config/env.js";
+import { checkDbHealth } from "./lib/db.js";
+import { errorHandler, formatError } from "./lib/errors.js";
+import { checkRedisHealth } from "./lib/redis.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    rawBody?: Buffer;
+  }
+}
+
+export async function buildApp(): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger:
+      env.NODE_ENV === "test"
+        ? false
+        : {
+            level: env.NODE_ENV === "production" ? "info" : "debug",
+          },
+  });
+
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+
+  // Preserve raw body for HMAC webhook signature verification
+  app.addContentTypeParser(
+    "application/json",
+    { parseAs: "buffer" },
+    (req, body: Buffer, done) => {
+      req.rawBody = body;
+      if (body.length === 0) {
+        done(null, {});
+        return;
+      }
+      try {
+        done(null, JSON.parse(body.toString("utf8")));
+      } catch (err) {
+        done(err as Error, undefined);
+      }
+    }
+  );
+
+  await app.register(cors, {
+    origin: true,
+    credentials: true,
+  });
+
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: "Tomato Live API",
+        description:
+          "Order dispatch and live tracking backend for Tomato Live.",
+        version: "1.0.0",
+      },
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: "http",
+            scheme: "bearer",
+            bearerFormat: "JWT",
+          },
+        },
+      },
+    },
+    transform: jsonSchemaTransform,
+  });
+
+  await app.register(swaggerUi, {
+    routePrefix: "/docs",
+    uiConfig: {
+      docExpansion: "list",
+      deepLinking: false,
+    },
+  });
+
+  app.setErrorHandler(errorHandler);
+  app.setNotFoundHandler((_req, reply) => {
+    reply
+      .status(404)
+      .send(formatError("NOT_FOUND", "Route not found"));
+  });
+
+  app.get(
+    "/health",
+    {
+      schema: {
+        tags: ["system"],
+        summary: "Service health check",
+      },
+    },
+    async (_request, reply) => {
+      const [dbOk, redisOk] = await Promise.all([
+        checkDbHealth(),
+        checkRedisHealth(),
+      ]);
+      const ok = dbOk && redisOk;
+      return reply.status(ok ? 200 : 503).send({
+        status: ok ? "ok" : "degraded",
+        services: {
+          postgres: dbOk ? "up" : "down",
+          redis: redisOk ? "up" : "down",
+        },
+        timestamp: new Date().toISOString(),
+      });
+    }
+  );
+
+  return app;
+}
