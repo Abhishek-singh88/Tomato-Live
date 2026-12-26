@@ -11,6 +11,8 @@ import { env } from "./config/env.js";
 import { checkDbHealth } from "./lib/db.js";
 import { errorHandler, formatError } from "./lib/errors.js";
 import { checkRedisHealth } from "./lib/redis.js";
+import { authRoutes } from "./routes/auth.js";
+import { evalRoutes } from "./routes/eval.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -114,6 +116,9 @@ export async function buildApp(): Promise<FastifyInstance> {
       });
     }
   );
+
+  await app.register(authRoutes);
+  await app.register(evalRoutes);
 
   return app;
 }

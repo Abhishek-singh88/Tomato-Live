@@ -1,15 +1,27 @@
 import { Redis } from "ioredis";
 import { env } from "../config/env.js";
 
-export const redis = new Redis(env.REDIS_URL, {
+const redisOptions = {
   maxRetriesPerRequest: null,
   enableReadyCheck: true,
-});
+  lazyConnect: true,
+};
 
-export const redisSubscriber = new Redis(env.REDIS_URL, {
-  maxRetriesPerRequest: null,
-  enableReadyCheck: true,
-});
+export const redis = new Redis(env.REDIS_URL, redisOptions);
+
+export const redisSubscriber = new Redis(env.REDIS_URL, redisOptions);
+
+if (env.NODE_ENV === "test") {
+  redis.on("error", () => {});
+  redisSubscriber.on("error", () => {});
+} else {
+  redis.on("error", (err) => {
+    console.error("[redis] connection error:", err.message);
+  });
+  redisSubscriber.on("error", (err) => {
+    console.error("[redis-subscriber] connection error:", err.message);
+  });
+}
 
 export const REDIS_KEYS = {
   ridersGeo: "riders:geo",
