@@ -13,7 +13,9 @@ import { errorHandler, formatError } from "./lib/errors.js";
 import { checkRedisHealth } from "./lib/redis.js";
 import { authRoutes } from "./routes/auth.js";
 import { evalRoutes } from "./routes/eval.js";
+import { locationRoutes } from "./routes/locations.js";
 import { orderRoutes } from "./routes/orders.js";
+import { paymentRoutes } from "./routes/payments.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -120,7 +122,9 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(authRoutes);
   await app.register(evalRoutes);
+  await app.register(locationRoutes);
   await app.register(orderRoutes);
+  await app.register(paymentRoutes);
 
   return app;
 }
