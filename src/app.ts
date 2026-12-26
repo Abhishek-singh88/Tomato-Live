@@ -11,6 +11,7 @@ import { env } from "./config/env.js";
 import { checkDbHealth } from "./lib/db.js";
 import { errorHandler, formatError } from "./lib/errors.js";
 import { checkRedisHealth } from "./lib/redis.js";
+import { rateLimitHook } from "./middleware/rateLimit.js";
 import { authRoutes } from "./routes/auth.js";
 import { dispatchRoutes } from "./routes/dispatch.js";
 import { evalRoutes } from "./routes/eval.js";
@@ -56,6 +57,8 @@ export async function buildApp(): Promise<FastifyInstance> {
       }
     }
   );
+
+  app.addHook("onRequest", rateLimitHook);
 
   await app.register(cors, {
     origin: true,

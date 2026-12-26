@@ -21,6 +21,9 @@ Order dispatch and live tracking backend built with **Node.js + TypeScript + Fas
 | M7 AI Support | Complete | Read-only tool calls, grounded answers, ops `delay_reason` |
 | G1 Integration Race Tests | Complete | `RUN_INTEGRATION_TESTS=true NODE_ENV=test npm test` (32/32 pass) |
 | G2 Load Simulator | Complete | 100 riders, 200 orders → **198/200 assigned**, **0 double assignments**, **0 capacity violations**, **85 ms p50 / 122 ms p95** |
+| Bonus: 2-Order Route Batching | Complete | Prioritizes riders with 1 active order on a compatible pickup/dropoff/heading route |
+| Bonus: Surge-Aware Dispatch | Complete | Dynamic search radius + `GET /api/dispatch/surge` demand-to-supply ratio |
+| Bonus: Rate Limiting | Complete | Redis-backed sliding/fixed-window limiter with headers & `429 RATE_LIMITED` (exempts eval/webhooks/health) |
 
 ### Test Logins / Eval Hook
 

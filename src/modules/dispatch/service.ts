@@ -3,6 +3,8 @@ import { query, withTransaction } from "../../lib/db.js";
 import { Errors } from "../../lib/errors.js";
 import { redis, REDIS_KEYS } from "../../lib/redis.js";
 import { findNearestOnlineRiders } from "../locations/service.js";
+import { evaluateBatchCompatibility } from "./batching.js";
+import { getSurgeSnapshot } from "./surge.js";
 
 export interface ActiveRiderOffer {
   offer_id: string;
@@ -52,15 +54,18 @@ export async function getActiveOffersForRider(
 export async function createNextDispatchOffer(
   orderId: string
 ): Promise<{ status: "offered"; offer: DispatchOfferCreated } | { status: "skipped"; reason: string } | { status: "retry"; reason: string }> {
-  // Check order state and restaurant location
+  // Check order state and restaurant/dropoff locations
   const orderRes = await query<{
     id: string;
     status: string;
     assigned_rider_id: string | null;
+    dropoff_lat: number;
+    dropoff_lng: number;
     rest_lat: number;
     rest_lng: number;
   }>(
-    `SELECT o.id, o.status, o.assigned_rider_id, r.lat AS rest_lat, r.lng AS rest_lng
+    `SELECT o.id, o.status, o.assigned_rider_id, o.dropoff_lat, o.dropoff_lng,
+            r.lat AS rest_lat, r.lng AS rest_lng
      FROM orders o
      JOIN restaurants r ON r.id = o.restaurant_id
      WHERE o.id = $1`,
@@ -95,14 +100,20 @@ export async function createNextDispatchOffer(
   );
   const triedSet = new Set(triedRes.rows.map((r) => r.rider_id));
 
-  // Search expanding radius from DISPATCH_RADIUS_METERS up to DISPATCH_MAX_RADIUS_METERS
+  // Surge-aware search radius: expand initial radius dynamically when demand > supply
+  const surge = await getSurgeSnapshot(
+    Number(order.rest_lat),
+    Number(order.rest_lng)
+  ).catch(() => null);
+  const startRadius = surge?.effective_radius_meters ?? env.DISPATCH_RADIUS_METERS;
+
   const radii = [
-    env.DISPATCH_RADIUS_METERS,
-    Math.min(env.DISPATCH_RADIUS_METERS * 2, env.DISPATCH_MAX_RADIUS_METERS),
+    startRadius,
+    Math.min(startRadius * 2, env.DISPATCH_MAX_RADIUS_METERS),
     env.DISPATCH_MAX_RADIUS_METERS,
   ].filter((v, idx, arr) => arr.indexOf(v) === idx);
 
-  let chosen: { riderId: string; distanceMeters: number } | null = null;
+  let chosen: { riderId: string; distanceMeters: number; batched: boolean } | null = null;
 
   for (const radius of radii) {
     const nearby = await findNearestOnlineRiders(
@@ -120,9 +131,12 @@ export async function createNextDispatchOffer(
     // Prefer riders with free capacity INCLUDING already-pending unexpired offers
     // so concurrent READY orders spread across the fleet instead of piling onto
     // the exact same closest riders.
-    const capRes = await query<{ id: string; effective_load: number }>(
-      `SELECT r.id,
-              (r.active_orders_count + COALESCE(p.pending_count, 0))::int AS effective_load
+    const capRes = await query<{
+      id: string;
+      active_orders_count: number;
+      capacity: number;
+    }>(
+      `SELECT r.id, r.active_orders_count, r.capacity
        FROM riders r
        LEFT JOIN (
          SELECT rider_id, COUNT(*)::int AS pending_count
@@ -135,13 +149,73 @@ export async function createNextDispatchOffer(
          AND (r.active_orders_count + COALESCE(p.pending_count, 0)) < r.capacity`,
       [untriedIds]
     );
-    const availableSet = new Set(capRes.rows.map((r) => r.id));
+    const availableMap = new Map(capRes.rows.map((r) => [r.id, r]));
+
+    // Bonus: Check for 2-order route batching among riders currently carrying 1 order
+    const batchCandidateRiderIds = capRes.rows
+      .filter((r) => r.active_orders_count === 1 && r.capacity >= 2)
+      .map((r) => r.id);
+
+    if (batchCandidateRiderIds.length > 0) {
+      const activeRes = await query<{
+        order_id: string;
+        rider_id: string;
+        pickup_lat: number;
+        pickup_lng: number;
+        dropoff_lat: number;
+        dropoff_lng: number;
+      }>(
+        `SELECT o.id AS order_id, o.assigned_rider_id AS rider_id,
+                r.lat AS pickup_lat, r.lng AS pickup_lng,
+                o.dropoff_lat, o.dropoff_lng
+         FROM orders o
+         JOIN restaurants r ON r.id = o.restaurant_id
+         WHERE o.assigned_rider_id = ANY($1::uuid[])
+           AND o.status IN ('ACCEPTED', 'READY', 'PICKED_UP')`,
+        [batchCandidateRiderIds]
+      );
+
+      let bestBatch: { riderId: string; score: number } | null = null;
+      for (const existing of activeRes.rows) {
+        const evalResult = evaluateBatchCompatibility(
+          {
+            orderId: existing.order_id,
+            pickupLat: Number(existing.pickup_lat),
+            pickupLng: Number(existing.pickup_lng),
+            dropoffLat: Number(existing.dropoff_lat),
+            dropoffLng: Number(existing.dropoff_lng),
+          },
+          {
+            orderId: order.id,
+            pickupLat: Number(order.rest_lat),
+            pickupLng: Number(order.rest_lng),
+            dropoffLat: Number(order.dropoff_lat),
+            dropoffLng: Number(order.dropoff_lng),
+          }
+        );
+        if (evalResult.compatible && (!bestBatch || evalResult.score > bestBatch.score)) {
+          bestBatch = { riderId: existing.rider_id, score: evalResult.score };
+        }
+      }
+
+      if (bestBatch) {
+        const distInfo = nearby.find((n) => n.riderId === bestBatch!.riderId);
+        if (distInfo) {
+          chosen = {
+            riderId: bestBatch.riderId,
+            distanceMeters: distInfo.distanceMeters,
+            batched: true,
+          };
+          break;
+        }
+      }
+    }
 
     const candidate = nearby.find(
-      (n) => !triedSet.has(n.riderId) && availableSet.has(n.riderId)
+      (n) => !triedSet.has(n.riderId) && availableMap.has(n.riderId)
     );
     if (candidate) {
-      chosen = candidate;
+      chosen = { ...candidate, batched: false };
       break;
     }
   }
@@ -231,6 +305,8 @@ export async function createNextDispatchOffer(
         order_id: orderId,
         offer_id: createdOffer.offerId,
         rider_id: createdOffer.riderId,
+        batched: chosen.batched,
+        surge_multiplier: surge?.surge_multiplier ?? 1.0,
         expires_at: createdOffer.expiresAt,
         timestamp: new Date().toISOString(),
       })

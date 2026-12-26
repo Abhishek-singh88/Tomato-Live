@@ -7,6 +7,12 @@ import {
   acceptDispatchOffer,
   getActiveOffersForRider,
 } from "../modules/dispatch/service.js";
+import { getSurgeSnapshot } from "../modules/dispatch/surge.js";
+
+const surgeQuerySchema = z.object({
+  lat: z.coerce.number().min(-90).max(90).default(12.9716),
+  lng: z.coerce.number().min(-180).max(180).default(77.5946),
+});
 
 const riderParamsSchema = z.object({
   id: z.string().uuid(),
@@ -18,6 +24,24 @@ const acceptOfferParamsSchema = z.object({
 });
 
 export const dispatchRoutes: FastifyPluginAsyncZod = async (app) => {
+  app.get(
+    "/api/dispatch/surge",
+    {
+      schema: {
+        tags: ["dispatch"],
+        summary: "Inspect live surge level and demand-to-supply ratio for an area",
+        querystring: surgeQuerySchema,
+      },
+    },
+    async (request, reply) => {
+      const snapshot = await getSurgeSnapshot(
+        request.query.lat,
+        request.query.lng
+      );
+      return reply.send(snapshot);
+    }
+  );
+
   app.get(
     "/api/riders/:id/offers",
     {
