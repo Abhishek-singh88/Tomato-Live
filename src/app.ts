@@ -12,10 +12,13 @@ import { checkDbHealth } from "./lib/db.js";
 import { errorHandler, formatError } from "./lib/errors.js";
 import { checkRedisHealth } from "./lib/redis.js";
 import { authRoutes } from "./routes/auth.js";
+import { dispatchRoutes } from "./routes/dispatch.js";
 import { evalRoutes } from "./routes/eval.js";
 import { locationRoutes } from "./routes/locations.js";
 import { orderRoutes } from "./routes/orders.js";
 import { paymentRoutes } from "./routes/payments.js";
+import { supportRoutes } from "./routes/support.js";
+import { trackingRoutes } from "./routes/tracking.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -121,10 +124,13 @@ export async function buildApp(): Promise<FastifyInstance> {
   );
 
   await app.register(authRoutes);
+  await app.register(dispatchRoutes);
   await app.register(evalRoutes);
   await app.register(locationRoutes);
   await app.register(orderRoutes);
   await app.register(paymentRoutes);
+  await app.register(supportRoutes);
+  await app.register(trackingRoutes);
 
   return app;
 }
